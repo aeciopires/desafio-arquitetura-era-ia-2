@@ -1,0 +1,81 @@
+# OpenTelemetry Collector do assistente Vereda RH (ADR-0005).
+# A aplicação exporta traces, métricas e logs para cá (OTLP); só o Collector fala com os backends:
+#   traces   -> Jaeger (OTLP gRPC)
+#   métricas -> endpoint Prometheus (raspado pelo serviço prometheus)
+#   logs     -> Loki (OTLP HTTP)
+# A redação de CPF e salário acontece aqui, em TODOS os ambientes, antes de qualquer exportação:
+# é a última barreira e protege inclusive do que alguém capturar por engano na aplicação.
+#
+# Notas de sintaxe: ${...} é expansão de variável de ambiente (grupo de captura é $${1});
+# strings OTTL usam aspas duplas dentro de aspas simples do YAML, com cada "\" da regex dobrado.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  batch:
+    timeout: 1s
+
+  # Redação: CPF, rótulo "Salário:" e valores monetários com milhar (os salários do hr-fake).
+  transform/redact:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]rio\\s*:\\s*)[^\\n\\\\]+", "$${1}[SALÁRIO REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\d{1,3}(\\.\\d{3})+,\\d{2}", "[VALOR REDIGIDO]")'
+      - context: spanevent
+        statements:
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "(?i)(sal[aá]rio\\s*:\\s*)[^\\n\\\\]+", "$${1}[SALÁRIO REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\d{1,3}(\\.\\d{3})+,\\d{2}", "[VALOR REDIGIDO]")'
+    log_statements:
+      - context: log
+        statements:
+          - 'replace_pattern(body, "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_pattern(body, "(?i)(sal[aá]rio\\s*:\\s*)[^\\n\\\\]+", "$${1}[SALÁRIO REDIGIDO]")'
+          - 'replace_pattern(body, "\\d{1,3}(\\.\\d{3})+,\\d{2}", "[VALOR REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}", "[CPF REDIGIDO]")'
+          - 'replace_all_patterns(attributes, "value", "\\d{1,3}(\\.\\d{3})+,\\d{2}", "[VALOR REDIGIDO]")'
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # service.name vira o rótulo job; os demais atributos de recurso ficam em target_info.
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/redact, batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/redact, batch]
+      exporters: [otlphttp/loki]

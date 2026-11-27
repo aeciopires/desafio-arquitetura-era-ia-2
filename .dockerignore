@@ -1,0 +1,3 @@
+# Contexto "root" do build do app: só o arquivo VERSION é usado.
+*
+!VERSION

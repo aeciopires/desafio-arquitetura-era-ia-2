@@ -1,16 +1,23 @@
+# Ambiente do assistente Vereda RH.
+# Portas do host: cada uma pode ser trocada por uma variável no .env (veja .env.example).
+# APP_ENV escolhe a política de captura de conteúdo na telemetria (production | development).
+
 services:
   provider-fake:
     build: ./provider-fake
     env_file:
       - path: .env
         required: false
+    environment:
+      # Chave do simulador (não é segredo: só funciona contra o provider-fake). ADR-0007.
+      FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY:-sk-fake-openai-0001}
     ports:
-      - "8090:8090"
+      - "${PROVIDER_PORT:-8090}:8090"
 
   hr-fake:
     build: ./hr-fake
     ports:
-      - "8091:8091"
+      - "${HR_PORT:-8091}:8091"
 
   postgres:
     image: pgvector/pgvector:pg17
@@ -19,7 +26,7 @@ services:
       POSTGRES_PASSWORD: vereda
       POSTGRES_DB: vereda
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -31,17 +38,44 @@ services:
   jaeger:
     image: jaegertracing/jaeger:2.16.0
     ports:
-      - "16686:16686"
+      - "${JAEGER_UI_PORT:-16686}:16686"
+
+  # Único caminho da telemetria da aplicação: redige CPF e salário e exporta para Jaeger,
+  # Prometheus e Loki (ADR-0005). A imagem não tem shell: sem healthcheck; se a configuração
+  # tiver erro, o container sai e o --wait falha ("docker compose logs otel-collector").
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      jaeger:
+        condition: service_started
+      loki:
+        condition: service_started
 
   app:
-    build: ./app
+    image: vereda-assistant:${APP_VERSION:-local}
+    build:
+      context: ./app
+      # O VERSION da raiz entra na imagem por este contexto (fonte única da versão).
+      additional_contexts:
+        root: .
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
     env_file:
       - path: .env
         required: false
     environment:
-      APP_ENV: production
+      APP_ENV: ${APP_ENV:-production}
+      OTEL_CAPTURE_CONTENT: ${OTEL_CAPTURE_CONTENT:-}
+      FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY:-sk-fake-openai-0001}
       DATABASE_URL: postgresql://vereda:vereda@postgres:5432/vereda
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports:
+      # Acesso direto ao app só para o Swagger (/docs) em testes locais; contorna a borda,
+      # por isso fica preso ao 127.0.0.1 (ADR-0010). O avaliador usa sempre a borda.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
       interval: 2s
@@ -54,18 +88,72 @@ services:
         condition: service_healthy
       hr-fake:
         condition: service_healthy
-      jaeger:
+      otel-collector:
         condition: service_started
 
   edge:
     image: nginx:1.27-alpine
     ports:
-      - "8000:80"
+      - "${EDGE_PORT:-8000}:80"
     volumes:
       - ./edge/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       app:
         condition: service_healthy
+
+  # ---- Métricas e logs (ADR-0008): acréscimo para operação; não fazem parte do roteiro. ----
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      otel-collector:
+        condition: service_started
+
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+    ports:
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    environment:
+      # Uso local: acesso anônimo com papel Editor (Explore liberado), sem login.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+      jaeger:
+        condition: service_started
 
 volumes:
   pgdata:
