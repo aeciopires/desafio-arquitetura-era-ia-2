@@ -16,33 +16,18 @@ export APP_VERSION := $(VERSION)
 MISE := $(shell command -v mise 2>/dev/null || echo $(HOME)/.local/bin/mise)
 UV   := $(MISE) exec -- uv
 
-# Portas (mesmos padrões do compose.yaml; troque no .env se estiverem em uso).
--include .env
-APP_ENV         := $(or $(APP_ENV),production)
-EDGE_PORT       ?= 8000
-APP_PORT        ?= 8080
-JAEGER_UI_PORT  ?= 16686
-GRAFANA_PORT    ?= 3000
-PROMETHEUS_PORT ?= 9090
-PROVIDER_PORT   ?= 8090
-HR_PORT         ?= 8091
-EDGE_PORT       := $(or $(EDGE_PORT),8000)
-APP_PORT        := $(or $(APP_PORT),8080)
-JAEGER_UI_PORT  := $(or $(JAEGER_UI_PORT),16686)
-GRAFANA_PORT    := $(or $(GRAFANA_PORT),3000)
-PROMETHEUS_PORT := $(or $(PROMETHEUS_PORT),9090)
-PROVIDER_PORT   := $(or $(PROVIDER_PORT),8090)
-HR_PORT         := $(or $(HR_PORT),8091)
+# Configuração com a mesma precedência do compose: ambiente (ou linha de comando do make),
+# depois o .env (só valores não vazios), depois o padrão do compose.yaml.
+setting = $(or $($(1)),$(shell sed -n 's/^$(1)=\(..*\)$$/\1/p' .env 2>/dev/null | tail -1),$(2))
+APP_ENV         := $(call setting,APP_ENV,production)
+EDGE_PORT       := $(call setting,EDGE_PORT,8000)
+APP_PORT        := $(call setting,APP_PORT,8080)
+JAEGER_UI_PORT  := $(call setting,JAEGER_UI_PORT,16686)
+GRAFANA_PORT    := $(call setting,GRAFANA_PORT,3000)
+PROMETHEUS_PORT := $(call setting,PROMETHEUS_PORT,9090)
+PROVIDER_PORT   := $(call setting,PROVIDER_PORT,8090)
+HR_PORT         := $(call setting,HR_PORT,8091)
 
-define compose_failed
-	echo "ERRO [$(1)]: 'docker compose up --wait' falhou." >&2; \
-	echo "      Causa provável: um serviço saiu ou não ficou saudável (veja abaixo)." >&2; \
-	echo "      Como corrigir: leia 'docker compose logs <serviço>'; portas em uso: make check-ports" >&2; \
-	$(COMPOSE) ps -a >&2; \
-	for s in $$($(COMPOSE) ps -a --format '{{.Service}} {{.State}}' | awk '$$2!="running"{print $$1}'); do \
-	  echo "---- últimas linhas de $$s ----" >&2; $(COMPOSE) logs --tail 30 $$s >&2; done; \
-	exit 1
-endef
 
 ##@ Ajuda
 .PHONY: help
@@ -90,14 +75,14 @@ build: env ## Gera as imagens locais (arquitetura do host); o app recebe a tag v
 
 build-multiarch: ## Gera a imagem do app para linux/amd64 e linux/arm64 (Ubuntu e macOS/Colima); REGISTRY=... faz push
 	@docker buildx version >/dev/null 2>&1 || { echo "ERRO [build-multiarch]: docker buildx não encontrado. Como corrigir: Ubuntu: sudo apt-get install docker-buildx-plugin; macOS: brew install docker-buildx" >&2; exit 1; }
-	@docker buildx build --platform $(PLATFORMS) --build-context root=. \
+	@docker buildx build --platform $(PLATFORMS) --build-context root=. --build-arg APP_VERSION=$(VERSION) \
 	  -t $(if $(REGISTRY),$(REGISTRY)/,)$(IMAGE):$(VERSION) $(if $(REGISTRY),--push,) app || \
 	  { echo "ERRO [build-multiarch]: falha no build multi-arquitetura. Causa provável: emulação QEMU ausente ou driver sem suporte a multi-plataforma. Como corrigir: docker run --privileged --rm tonistiigi/binfmt --install all; docker buildx create --use" >&2; exit 1; }
 	@echo "OK   [build-multiarch] $(IMAGE):$(VERSION) para $(PLATFORMS)"
 
 up: env check-ports ## Sobe o ambiente (APP_ENV=production por padrão) e espera ficar saudável
 	@echo "Subindo o ambiente em APP_ENV=$(APP_ENV) (v$(VERSION))"
-	@APP_ENV=$(APP_ENV) $(COMPOSE) up -d --build --wait || { $(call compose_failed,up) }
+	@APP_ENV=$(APP_ENV) $(COMPOSE) up -d --build --wait || scripts/compose_diagnose.sh up
 	@curl -fsS localhost:$(EDGE_PORT)/health >/dev/null && echo "OK   [up] borda em http://localhost:$(EDGE_PORT) (Swagger: http://localhost:$(APP_PORT)/docs, Jaeger: http://localhost:$(JAEGER_UI_PORT), Grafana: http://localhost:$(GRAFANA_PORT))"
 
 up-dev: ## Recria o app em APP_ENV=development (captura as mensagens enviadas ao modelo no trace)
@@ -136,7 +121,7 @@ gate: ## Roda a suíte e compara com a baseline v1, item a item (sai != 0 se rep
 .PHONY: test test-unit test-integration
 test-unit: ## Testes unitários (make clean up antes, make down depois)
 	@$(MAKE) --no-print-directory clean up
-	@status=0; $(UV) run pytest app/tests -q || status=$$?; \
+	@status=0; $(UV) run pytest app/tests tests/unit -q || status=$$?; \
 	  $(MAKE) --no-print-directory down; \
 	  [ $$status -eq 0 ] && echo "OK   [test-unit] testes unitários aprovados" || echo "ERRO [test-unit]: testes unitários reprovados (código $$status); veja a saída acima" >&2; \
 	  exit $$status

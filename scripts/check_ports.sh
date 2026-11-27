@@ -3,7 +3,14 @@
 # Cada porta pode ser trocada por uma variável no .env (veja .env.example).
 set -u
 . "$(dirname "$0")/lib.sh"
-[ -f .env ] && set -a && . ./.env && set +a
+# Valores do .env só valem quando não vazios e quando a variável não veio do ambiente.
+if [ -f .env ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in ''|\#*) continue ;; esac
+    value="${value%\"}"; value="${value#\"}"
+    if [ -n "$value" ] && [ -z "${!key:-}" ]; then export "$key=$value"; fi
+  done < .env
+fi
 
 PORTS="EDGE_PORT:8000 PROVIDER_PORT:8090 HR_PORT:8091 POSTGRES_PORT:5432 JAEGER_UI_PORT:16686 \
 APP_PORT:8080 PROMETHEUS_PORT:9090 GRAFANA_PORT:3000 LOKI_PORT:3100"

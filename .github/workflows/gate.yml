@@ -1,0 +1,75 @@
+# Gate de qualidade (ADR-0006): sobe o ambiente do zero e compara a suíte com a baseline v1,
+# item a item, em todo push e pull request.
+name: gate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: verificações estáticas e testes unitários
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0  # tags e commit inicial: baseline e intocáveis
+      - uses: jdx/mise-action@v5.3.0
+      - name: Dependências do ferramental
+        run: uv sync --frozen
+      - name: Diretórios intocáveis
+        run: scripts/check_immutable.sh
+      - name: Baseline não foi regenerada depois da tag
+        run: |
+          git fetch --tags --force
+          if ! git diff --quiet v1-baseline -- evals/baselines/; then
+            echo "ERRO [gate]: evals/baselines/ mudou desde a tag v1-baseline. A baseline não é regenerada na main."
+            git diff --stat v1-baseline -- evals/baselines/
+            exit 1
+          fi
+      - name: TOC dos Markdown
+        run: python3 scripts/gen_toc.py --check
+      - name: Testes unitários (sem o Postgres, os de reindexação são pulados)
+        run: uv run pytest app/tests tests/unit -q
+
+  gate:
+    name: gate pareado contra a v1-baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: jdx/mise-action@v5.3.0
+      - name: Dependências do ferramental
+        run: uv sync --frozen
+      - name: Subir o ambiente do zero (roteiro do avaliador)
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+          curl -fsS localhost:8000/health
+      - name: Gate
+        run: uv run python -m evals.gate
+      - name: Testes de integração (fluxos do roteiro)
+        if: success()
+        run: |
+          docker compose down -v
+          docker compose up -d --build --wait
+          uv run pytest tests/integration -q
+      - name: Relatório da suíte
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: evals-report
+          path: evals/reports/
+          if-no-files-found: warn
+      - name: Diagnóstico em caso de falha
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 200 app otel-collector edge
