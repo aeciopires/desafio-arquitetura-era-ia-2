@@ -1,5 +1,16 @@
 # NNNN. Título curto da decisão, no imperativo
 
+<!-- TOC -->
+
+- [NNNN. Título curto da decisão, no imperativo](#nnnn-título-curto-da-decisão-no-imperativo)
+  - [Contexto](#contexto)
+  - [Opções consideradas](#opções-consideradas)
+  - [Decisão](#decisão)
+  - [Consequências](#consequências)
+  - [Evidência](#evidência)
+
+<!-- TOC -->
+
 - Status: proposta | aceita | substituída por [NNNN](NNNN-titulo.md)
 - Data: AAAA-MM-DD
 - Nível: corporativa | solução | software
