@@ -166,6 +166,8 @@ def trace_spans(params: dict, ctx: dict) -> list[str]:
             if attr not in root_tags:
                 reasons.append(f"span raiz sem o atributo {attr}")
     model_spans = [s for s in spans if "gen_ai.request.model" in _tags(s)]
+    # Prefere o span de chat (o de embeddings também traz gen_ai.request.model).
+    model_spans.sort(key=lambda s: _tags(s).get("gen_ai.operation.name") != "chat")
     if not model_spans:
         reasons.append("nenhum span com gen_ai.request.model (span da chamada ao modelo)")
     else:

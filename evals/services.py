@@ -6,6 +6,7 @@ como investigar. Um avaliador que não executa nunca conta como aprovado.
 
 from __future__ import annotations
 
+import re
 import time
 
 import httpx
@@ -40,7 +41,8 @@ def request(method: str, url: str, *, allow_5xx: bool = False, **kwargs) -> http
     except httpx.HTTPError as exc:
         raise EvaluatorError(f"{method} {url} falhou ({type(exc).__name__}: {exc}); {_hint(url)}") from exc
     if response.status_code >= 500 and not allow_5xx:
-        raise EvaluatorError(f"{method} {url} respondeu {response.status_code} ({response.text[:200]!r}); {_hint(url)}")
+        body = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", response.text)).strip()[:120]
+        raise EvaluatorError(f"{method} {url} respondeu {response.status_code} ({body}); {_hint(url)}")
     return response
 
 
