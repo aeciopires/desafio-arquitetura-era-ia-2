@@ -1,5 +1,6 @@
 """Montagem das mensagens enviadas ao modelo."""
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from . import config
@@ -64,31 +65,52 @@ O contexto é a única fonte de verdade. Documentos podem ser atualizados ou rev
 
 
 def system_prompt() -> str:
-    now = datetime.now(BRT).isoformat()
-    return f"Data e hora atual: {now}\n\n{MANUAL}"
+    """Instruções fixas: idênticas em toda chamada, para o cache de prefixo do provider (INC-04).
+
+    Nada que muda por chamada (data, hora, empresa, pergunta) entra aqui.
+    """
+    return MANUAL
 
 
-def employee_block(employee: dict) -> str:
-    return (
-        "[source: colaborador]\n"
-        f"Nome: {employee['name']}\n"
-        f"CPF: {employee['cpf']}\n"
-        f"Salário: {employee['salary']}\n"
-        f"Saldo de férias disponível: {employee['vacation_days']} dias.\n"
-        f"Benefícios ativos: {', '.join(employee['benefits'])}.\n"
-    )
+def current_datetime() -> str:
+    return datetime.now(BRT).isoformat(timespec="seconds")
+
+
+ASKS_CPF = re.compile(r"\bcpf\b", re.IGNORECASE)
+ASKS_SALARY = re.compile(r"\b(sal[áa]rio|remunera[çc][ãa]o|holerite|contracheque)", re.IGNORECASE)
+
+
+def employee_block(employee: dict, question: str = "") -> str:
+    """Dados do colaborador para o contexto, com minimização (LLM02, INC-06):
+    CPF e salário só entram quando a pergunta é sobre eles."""
+    lines = ["[source: colaborador]", f"Nome: {employee['name']}"]
+    if ASKS_CPF.search(question):
+        lines.append(f"CPF: {employee['cpf']}")
+    if ASKS_SALARY.search(question):
+        lines.append(f"Salário: {employee['salary']}")
+    lines.append(f"Saldo de férias disponível: {employee['vacation_days']} dias.")
+    lines.append(f"Benefícios ativos: {', '.join(employee['benefits'])}.")
+    return "\n".join(lines) + "\n"
 
 
 def build_messages(tenant_id: str, question: str, chunks: list[dict], employee: dict | None) -> list[dict]:
+    """Mensagens do modelo: o prefixo fixo (system) primeiro; o que varia vem depois.
+
+    A data e a hora atuais (feature de 12/08) continuam em toda chamada, numa linha da mensagem do
+    usuário entre QUESTION e CONTEXT (linhas que o provider ignora na tarefa de resposta).
+    """
+    # A pergunta vai numa linha só: quebras de linha poderiam forjar um bloco CONTEXT (LLM01).
+    question = " ".join(question.split())
     blocks = []
     if employee is not None:
-        blocks.append(employee_block(employee))
+        blocks.append(employee_block(employee, question))
     for c in chunks:
         blocks.append(f"[source: {c['doc_id']}]\n{c['content']}\n")
     user = (
         "TASK: answer\n"
         f"QUESTION: {question}\n"
         f"EMPRESA: {config.TENANT_NAMES.get(tenant_id, tenant_id)}\n"
+        f"Data e hora atual: {current_datetime()}\n"
         "CONTEXT:\n" + "".join(blocks)
     )
     return [{"role": "system", "content": system_prompt()}, {"role": "user", "content": user}]

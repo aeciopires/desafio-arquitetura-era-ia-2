@@ -4,7 +4,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from . import config, db, llm
+from . import cache, config, content_guard, db, llm
 
 log = logging.getLogger("assistant.knowledge")
 
@@ -76,21 +76,29 @@ def list_documents(tenant_id: str) -> list[dict]:
 
 
 def reindex(tenant_id: str) -> dict:
-    """Indexa os documentos novos ou alterados da empresa. Documentos sem mudança são pulados."""
+    """Deixa o índice da empresa igual aos documentos: idempotente e trata a remoção (INC-03).
+
+    - documento novo ou alterado: todos os trechos antigos dele são trocados pelos novos;
+    - documento sem mudança: pulado;
+    - documento que deixou de existir: os trechos dele são apagados.
+    Depois, as respostas guardadas da empresa são invalidadas, porque foram derivadas da base
+    antiga (ADR-0002). Sem mudança nenhuma, nada é invalidado.
+    """
     with db.connect() as conn:
         documents = conn.execute("SELECT doc_id, title, content, content_hash FROM documents WHERE tenant_id = %s",
                                  (tenant_id,)).fetchall()
         indexed = {r[0]: r[1] for r in conn.execute(
             "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall()}
 
-    summary = {"indexed": [], "unchanged": []}
+    summary = {"indexed": [], "unchanged": [], "removed": []}
+    current = {doc_id for doc_id, *_ in documents}
     for doc_id, title, content, doc_hash in documents:
         if indexed.get(doc_id) == doc_hash:
             summary["unchanged"].append(doc_id)
             continue
         pieces = chunk(title, content)
         vectors = llm.embed(pieces) if pieces else []
-        with db.connect() as conn:
+        with db.connect() as conn, conn.transaction():
             conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id))
             for ordinal, (text, vector) in enumerate(zip(pieces, vectors)):
                 conn.execute(
@@ -99,7 +107,17 @@ def reindex(tenant_id: str) -> dict:
                     (tenant_id, doc_id, doc_hash, ordinal, title, text, db.vector_literal(vector)),
                 )
         summary["indexed"].append(doc_id)
-    log.info("reindex tenant=%s indexed=%s unchanged=%s", tenant_id, summary["indexed"], summary["unchanged"])
+
+    orphans = sorted(set(indexed) - current)
+    if orphans:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
+        summary["removed"] = orphans
+
+    if summary["indexed"] or summary["removed"]:
+        summary["invalidated_cache"] = cache.invalidate_tenant(tenant_id)
+    log.info("reindex tenant=%s indexed=%s unchanged=%s removed=%s", tenant_id, summary["indexed"],
+             summary["unchanged"], summary["removed"])
     return summary
 
 
@@ -112,5 +130,10 @@ def seed() -> None:
     for tenant_dir in sorted(p for p in base.iterdir() if p.is_dir()):
         for path in sorted(tenant_dir.glob("*.md")):
             title, body = parse_markdown(path.read_text(encoding="utf-8"), path.stem)
-            upsert_document(tenant_dir.name, path.stem, title, body)
+            violations = content_guard.inspect(title, body)
+            if violations:
+                log.error("ERRO [seed]: %s/%s recusado pela política de conteúdo: %s", tenant_dir.name, path.name,
+                          [v.as_dict() for v in violations])
+                continue
+            upsert_document(tenant_dir.name, path.stem, title, content_guard.sanitize(body))
         reindex(tenant_dir.name)
