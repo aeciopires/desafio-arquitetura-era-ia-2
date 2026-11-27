@@ -1,0 +1,11 @@
+# Ferramentas de desenvolvimento gerenciadas pelo mise (https://mise.jdx.dev).
+# Docker e Docker Compose v2 NÃO são gerenciados aqui: instale-os pelo sistema
+# operacional (veja REQUIREMENTS.md).
+[tools]
+python = "3.12.16"
+uv = "0.13.10"
+
+[env]
+# O uv usa o Python instalado pelo mise, sem baixar outro interpretador.
+UV_PYTHON_DOWNLOADS = "never"
+UV_PYTHON = "3.12"
