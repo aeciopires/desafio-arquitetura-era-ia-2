@@ -151,8 +151,8 @@ A saída lista cada item reprovado com o motivo e o estado na baseline. A baseli
 
 **CI:** [.github/workflows/gate.yml](.github/workflows/gate.yml), em todo push e pull request. O job `checks` cobre intocáveis, baseline igual à tag, TOC e testes unitários. O job `gate` sobe do zero, roda o gate e os testes de integração, e publica o relatório como artifact.
 
-- Execução aprovada na `main`: _link a preencher depois do push para o fork_
-- Execução reprovada por correção desfeita de propósito (PR que reverte a correção do INC-01): _link a preencher depois do push para o fork_
+- Execução aprovada na `main`: <https://github.com/aeciopires/desafio-arquitetura-era-ia-2/actions/runs/46101644015>
+- Execução reprovada por correção desfeita de propósito (PR que reverte a correção do INC-01): <https://github.com/aeciopires/desafio-arquitetura-era-ia-2/actions/runs/46101673191> ([PR #1](https://github.com/aeciopires/desafio-arquitetura-era-ia-2/pull/1); o gate reprova os 3 itens `inc01-*`)
 
 ## Mapa de decisões
 
